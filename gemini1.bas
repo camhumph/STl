@@ -466,6 +466,11 @@ Private Const swSaveAsCurrentVersion As Long = 0
 Private Const swSaveAsOptions_Silent As Long = 1
 Private Const swSaveAsOptions_Copy As Long = 2
 
+' swUserPreferenceToggle_e: "Save all components of an assembly in a single
+' STL file" (vs one STL per component). Required so the full-assembly STL
+' contains every part merged into one mesh.
+Private Const swSTLComponentsIntoOneFile As Long = 248
+
 Private Const swSolidBody As Long = 0
 
 Private Const swComponentHidden As Long = 0
@@ -6345,7 +6350,23 @@ On Error GoTo ErrHandler
     LogLine "Saving FULL ASSEMBLY STL (whole base + all parts):"
     LogLine "  " & stlPath
 
+    ' Force "single STL for the whole assembly" so every part is merged into one
+    ' mesh instead of one STL per component. Restore the prior setting after.
+    Dim priorOneFile As Boolean
+    Dim oneFileSet As Boolean
+    oneFileSet = False
+    If Not swApp Is Nothing Then
+        priorOneFile = swApp.GetUserPreferenceToggle(swSTLComponentsIntoOneFile)
+        swApp.SetUserPreferenceToggle swSTLComponentsIntoOneFile, True
+        oneFileSet = True
+        LogLine "  STL one-file-per-assembly forced ON (was " & CStr(priorOneFile) & ")"
+    End If
+
     SaveStlWithMainBaseOrientation swModel, stlPath, "FULL ASSEMBLY"
+
+    If oneFileSet Then
+        swApp.SetUserPreferenceToggle swSTLComponentsIntoOneFile, priorOneFile
+    End If
 
     UnsuppressAllAssemblyComponents swModel
     ShowAllAssemblyComponents swModel
@@ -6356,6 +6377,9 @@ On Error GoTo ErrHandler
 ErrHandler:
     LogLine "ExportFullAssemblyStl error: " & Err.Description
     On Error Resume Next
+    If oneFileSet Then
+        swApp.SetUserPreferenceToggle swSTLComponentsIntoOneFile, priorOneFile
+    End If
     UnsuppressAllAssemblyComponents swModel
     ShowAllAssemblyComponents swModel
 End Sub
