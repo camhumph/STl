@@ -467,9 +467,18 @@ Private Const swSaveAsOptions_Silent As Long = 1
 Private Const swSaveAsOptions_Copy As Long = 2
 
 ' swUserPreferenceToggle_e: "Save all components of an assembly in a single
-' STL file" (vs one STL per component). Required so the full-assembly STL
-' contains every part merged into one mesh.
+' STL file" (vs one STL per component). Used only by the fallback path that
+' exports the STL straight from the assembly.
 Private Const swSTLComponentsIntoOneFile As Long = 248
+
+' Saving an assembly as a .sldprt: include every component as a solid body.
+' swUserPreferenceIntegerValue_e.swSaveAssemblyAsPartOptions = 201
+' swSaveAsmAsPartOptions_e.swSaveAsmAsPart_AllComponents = 1
+Private Const swSaveAssemblyAsPartOptions As Long = 201
+Private Const swSaveAsmAsPart_AllComponents As Long = 1
+
+' swBodyOperationType_e.SWBODYADD = 15903 (Combine -> Add / union of bodies).
+Private Const SWBODYADD As Long = 15903
 
 Private Const swSolidBody As Long = 0
 
@@ -6350,23 +6359,9 @@ On Error GoTo ErrHandler
     LogLine "Saving FULL ASSEMBLY STL (whole base + all parts):"
     LogLine "  " & stlPath
 
-    ' Force "single STL for the whole assembly" so every part is merged into one
-    ' mesh instead of one STL per component. Restore the prior setting after.
-    Dim priorOneFile As Boolean
-    Dim oneFileSet As Boolean
-    oneFileSet = False
-    If Not swApp Is Nothing Then
-        priorOneFile = swApp.GetUserPreferenceToggle(swSTLComponentsIntoOneFile)
-        swApp.SetUserPreferenceToggle swSTLComponentsIntoOneFile, True
-        oneFileSet = True
-        LogLine "  STL one-file-per-assembly forced ON (was " & CStr(priorOneFile) & ")"
-    End If
-
-    SaveStlWithMainBaseOrientation swModel, stlPath, "FULL ASSEMBLY"
-
-    If oneFileSet Then
-        swApp.SetUserPreferenceToggle swSTLComponentsIntoOneFile, priorOneFile
-    End If
+    ' Build the STL from a throwaway merged part so every component ends up in
+    ' one combined mesh (one STL file), then delete that temp part.
+    SaveAssemblyAsMergedPartStl swModel, stlPath
 
     UnsuppressAllAssemblyComponents swModel
     ShowAllAssemblyComponents swModel
@@ -6377,11 +6372,189 @@ On Error GoTo ErrHandler
 ErrHandler:
     LogLine "ExportFullAssemblyStl error: " & Err.Description
     On Error Resume Next
+    UnsuppressAllAssemblyComponents swModel
+    ShowAllAssemblyComponents swModel
+End Sub
+
+' ------------------------------------------------------------
+' Save the whole assembly as a temporary multibody part, combine every part
+' into a single body, export the STL from it, then delete the temp part.
+' This guarantees one merged STL instead of one mesh per component. If any
+' step fails it falls back to exporting the STL straight from the assembly.
+' ------------------------------------------------------------
+Private Sub SaveAssemblyAsMergedPartStl(ByVal assyModel As Object, _
+                                        ByVal stlPath As String)
+On Error GoTo ErrHandler
+
+    If assyModel Is Nothing Then Exit Sub
+
+    Dim fso As Object
+    Set fso = CreateObject("Scripting.FileSystemObject")
+
+    ' Throwaway part in the system temp area (never published).
+    Dim tempFolder As String
+    tempFolder = Environ$("TEMP") & "\CMS_FULL_ASM_MERGE"
+    EnsureFolderDeep tempFolder
+
+    Dim partPath As String
+    partPath = tempFolder & "\FULL_ASSEMBLY_MERGE_" & _
+               Format(Now, "yyyymmdd_hhnnss") & ".sldprt"
+    partPath = GetUniqueFilePath(partPath)
+
+    ' Save the assembly as a part with ALL components, so each part becomes a
+    ' solid body in the new part. Restore the prior preference afterward.
+    Dim asmAsPartSet As Boolean
+    Dim priorAsmAsPart As Long
+    asmAsPartSet = False
+    If Not swApp Is Nothing Then
+        priorAsmAsPart = swApp.GetUserPreferenceIntegerValue(swSaveAssemblyAsPartOptions)
+        swApp.SetUserPreferenceIntegerValue swSaveAssemblyAsPartOptions, swSaveAsmAsPart_AllComponents
+        asmAsPartSet = True
+    End If
+
+    Dim errs As Long
+    Dim warns As Long
+
+    LogLine "FULL ASSEMBLY: saving assembly as temp multibody part:"
+    LogLine "  " & partPath
+
+    assyModel.Extension.SaveAs3 partPath, swSaveAsCurrentVersion, _
+                                swSaveAsOptions_Silent + swSaveAsOptions_Copy, _
+                                Nothing, Nothing, errs, warns
+
+    If asmAsPartSet Then
+        swApp.SetUserPreferenceIntegerValue swSaveAssemblyAsPartOptions, priorAsmAsPart
+    End If
+
+    If fso.FileExists(partPath) = False Then
+        LogLine "FULL ASSEMBLY: temp part not created. Falling back to assembly STL."
+        SaveFullAssemblyStlFromAssembly assyModel, stlPath
+        Exit Sub
+    End If
+
+    Dim partModel As Object
+    Set partModel = swApp.OpenDoc6(partPath, swDocPART, swOpenDocOptions_Silent, "", errs, warns)
+
+    If partModel Is Nothing Then
+        LogLine "FULL ASSEMBLY: could not open temp part. Falling back to assembly STL."
+        SaveFullAssemblyStlFromAssembly assyModel, stlPath
+        On Error Resume Next
+        fso.DeleteFile partPath, True
+        Exit Sub
+    End If
+
+    swApp.ActivateDoc3 partModel.GetTitle, False, 0, errs
+    EnsureSwHidden
+
+    ' Merge all solid bodies into one (best effort; STL stays one file regardless).
+    MergeAllPartBodies partModel
+
+    ' Same corrected Top/Front coordinate frame as the rest of the STL package.
+    SaveStlWithMainBaseOrientation partModel, stlPath, "FULL ASSEMBLY"
+
+    On Error Resume Next
+    swApp.CloseDoc partModel.GetTitle
+    Set partModel = Nothing
+    ReleaseSolidWorksMemory "after FULL ASSEMBLY merge part"
+
+    If fso.FileExists(partPath) Then
+        fso.DeleteFile partPath, True
+        LogLine "FULL ASSEMBLY: deleted temp merge part."
+    End If
+
+    ' Reactivate the assembly so the rest of the export continues normally.
+    swApp.ActivateDoc3 assyModel.GetTitle, False, 0, errs
+    Set fso = Nothing
+    Exit Sub
+
+ErrHandler:
+    LogLine "SaveAssemblyAsMergedPartStl error: " & Err.Description
+    On Error Resume Next
+    If Not partModel Is Nothing Then swApp.CloseDoc partModel.GetTitle
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    If partPath <> "" Then
+        If fso.FileExists(partPath) Then fso.DeleteFile partPath, True
+    End If
+    swApp.ActivateDoc3 assyModel.GetTitle, False, 0, errs
+End Sub
+
+' Fallback: export the STL directly from the assembly, forcing the single-file
+' STL option so all components still land in one file.
+Private Sub SaveFullAssemblyStlFromAssembly(ByVal assyModel As Object, ByVal stlPath As String)
+On Error GoTo ErrHandler
+
+    Dim priorOneFile As Boolean
+    Dim oneFileSet As Boolean
+    oneFileSet = False
+    If Not swApp Is Nothing Then
+        priorOneFile = swApp.GetUserPreferenceToggle(swSTLComponentsIntoOneFile)
+        swApp.SetUserPreferenceToggle swSTLComponentsIntoOneFile, True
+        oneFileSet = True
+    End If
+
+    SaveStlWithMainBaseOrientation assyModel, stlPath, "FULL ASSEMBLY"
+
     If oneFileSet Then
         swApp.SetUserPreferenceToggle swSTLComponentsIntoOneFile, priorOneFile
     End If
-    UnsuppressAllAssemblyComponents swModel
-    ShowAllAssemblyComponents swModel
+    Exit Sub
+
+ErrHandler:
+    LogLine "SaveFullAssemblyStlFromAssembly error: " & Err.Description
+    On Error Resume Next
+    If oneFileSet Then swApp.SetUserPreferenceToggle swSTLComponentsIntoOneFile, priorOneFile
+End Sub
+
+' Select every solid body in the part and Combine -> Add them into one body.
+Private Sub MergeAllPartBodies(ByVal partModel As Object)
+On Error GoTo ErrHandler
+
+    If partModel Is Nothing Then Exit Sub
+    If partModel.GetType <> swDocPART Then Exit Sub
+
+    Dim vBodies As Variant
+    vBodies = partModel.GetBodies2(swSolidBody, False)
+
+    If IsEmpty(vBodies) Then
+        LogLine "FULL ASSEMBLY merge: no solid bodies found."
+        Exit Sub
+    End If
+
+    Dim bodyCount As Long
+    bodyCount = UBound(vBodies) - LBound(vBodies) + 1
+
+    If bodyCount < 2 Then
+        LogLine "FULL ASSEMBLY merge: single body already; no combine needed."
+        Exit Sub
+    End If
+
+    partModel.ClearSelection2 True
+
+    Dim i As Long
+    For i = LBound(vBodies) To UBound(vBodies)
+        If Not vBodies(i) Is Nothing Then
+            vBodies(i).Select2 True, Nothing
+        End If
+    Next i
+
+    Dim combineFeat As Object
+    Set combineFeat = partModel.FeatureManager.InsertCombineFeature(SWBODYADD, Nothing, Nothing)
+
+    partModel.ClearSelection2 True
+    partModel.EditRebuild3
+
+    If combineFeat Is Nothing Then
+        LogLine "FULL ASSEMBLY merge: Combine(Add) returned nothing; bodies left separate (STL still one file)."
+    Else
+        LogLine "FULL ASSEMBLY merge: combined " & CStr(bodyCount) & " bodies into one."
+    End If
+
+    Exit Sub
+
+ErrHandler:
+    LogLine "MergeAllPartBodies error: " & Err.Description
+    On Error Resume Next
+    partModel.ClearSelection2 True
 End Sub
 
 Private Sub CreateBaseDxfFromSelectedComponents(ByVal fullBaseXtPath As String, _
