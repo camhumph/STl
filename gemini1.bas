@@ -267,6 +267,11 @@ Private Const CREATE_MAIN_ASSEMBLY_PACKAGE As Boolean = True
 Private Const MAIN_ASSEMBLY_FILE_TOKEN As String = "BASE"
 Private Const HOLDERS_ONLY_FILE_TOKEN As String = "HOLDERS"
 
+' Whole base + every part as one STL, published into the J#### STL folder so
+' Match Studio can overlay/compare the entire assembly between two jobs.
+Private Const CREATE_FULL_ASSEMBLY_STL As Boolean = True
+Private Const FULL_ASSEMBLY_STL_TOKEN As String = "FULL ASSEMBLY"
+
 Private Const ID_HOLDER_KEYS As String = "ID HOLDER|TOP HOLDER|IDTE HOLDER|TOP CARRIER|ID CARRIER|ID MOLD BASE|ID MOLDBASE|IDTE MOLD BASE"
 Private Const OD_HOLDER_KEYS As String = "OD HOLDER|BOTTOM HOLDER|BOT HOLDER|ODTE HOLDER|BOTTOM CARRIER|OD CARRIER|OD MOLD BASE|OD MOLDBASE|ODTE MOLD BASE"
 
@@ -6257,6 +6262,10 @@ On Error GoTo ErrHandler
     SaveModelAs swModel, mainXtPath
     SaveModelAs swModel, mainIgsPath
 
+    ' Whole base + all parts as a single STL for Match Studio assembly overlay.
+    ' Done here while every component is unsuppressed and shown.
+    ExportFullAssemblyStl
+
     If CREATE_COMPONENT_ISO_JPEGS Then
         ExportComponentIsoJpeg swModel, "BASE ISO", outputFolder
     End If
@@ -6284,6 +6293,68 @@ On Error GoTo ErrHandler
 
 ErrHandler:
     LogLine "ExportMainAssemblyAndHoldersPackage error: " & Err.Description
+    On Error Resume Next
+    UnsuppressAllAssemblyComponents swModel
+    ShowAllAssemblyComponents swModel
+End Sub
+
+' ============================================================
+' FULL ASSEMBLY STL (whole base + every part)
+' Published into the J#### STL folder so Match Studio can overlay the entire
+' assembly between two jobs, alongside the individual component STLs.
+' ============================================================
+Private Sub ExportFullAssemblyStl()
+On Error GoTo ErrHandler
+
+    If CREATE_FULL_ASSEMBLY_STL = False Then Exit Sub
+    If swModel Is Nothing Then Exit Sub
+
+    If swModel.GetType <> swDocASSEMBLY Then
+        LogLine "FULL ASSEMBLY STL skipped: active model is not an assembly."
+        Exit Sub
+    End If
+
+    ' Everything visible so the STL contains the whole base and all parts.
+    UnsuppressAllAssemblyComponents swModel
+    ShowAllAssemblyComponents swModel
+    ApplyCmsTopView swModel
+    StabilizeActiveView swModel, 100
+
+    Dim stlFolder As String
+    stlFolder = GetMatchStudioStlFolder()
+    If stlFolder = "" Then Exit Sub
+
+    Dim custToken As String
+    Dim dateToken As String
+    Dim token As String
+
+    custToken = CleanFileName(CustomerNumber)
+    dateToken = CleanFileName(DateCode)
+    token = CleanQuoteTokenForFile(FULL_ASSEMBLY_STL_TOKEN)
+
+    If custToken = "" Then custToken = "UNKNOWN"
+    If dateToken = "" Then dateToken = Format(Date, "mm-dd-yyyy")
+    If token = "" Then token = "FULL ASSEMBLY"
+
+    Dim stlPath As String
+    stlPath = stlFolder & "\" & _
+              CurrentJobNumber & "_" & token & "_" & custToken & "_" & dateToken & ".stl"
+
+    stlPath = GetUniqueFilePath(stlPath)
+
+    LogLine "Saving FULL ASSEMBLY STL (whole base + all parts):"
+    LogLine "  " & stlPath
+
+    SaveStlWithMainBaseOrientation swModel, stlPath, "FULL ASSEMBLY"
+
+    UnsuppressAllAssemblyComponents swModel
+    ShowAllAssemblyComponents swModel
+    ApplyCmsTopView swModel
+
+    Exit Sub
+
+ErrHandler:
+    LogLine "ExportFullAssemblyStl error: " & Err.Description
     On Error Resume Next
     UnsuppressAllAssemblyComponents swModel
     ShowAllAssemblyComponents swModel

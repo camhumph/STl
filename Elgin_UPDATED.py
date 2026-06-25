@@ -11830,7 +11830,7 @@ _MS_MODEL_EXTS = (".stl", ".obj", ".igs", ".iges", ".step", ".stp", ".easm", ".x
 _MS_SHEET_EXTS = (".xls", ".xlsx", ".xlsm", ".pdf")
 _ms_img_cache = {}
 _ms_model_cache = {}
-_MS_COMPONENT_KINDS = ("TCP", "BCP", "ID HOLDER", "OD HOLDER", "ID POT", "OD POT")
+_MS_COMPONENT_KINDS = ("TCP", "BCP", "ID HOLDER", "OD HOLDER", "ID POT", "OD POT", "FULL ASSEMBLY")
 
 
 def ms_fmt_num(v) -> str:
@@ -11848,6 +11848,11 @@ def ms_classify_component_filename(fn: str) -> str:
     fnu = fn.upper()
     u = fnu.replace("_", " ")
     compact = re.sub(r"[^A-Z0-9]", "", u)
+
+    # Whole base + every part assembly (overlay the entire job).
+    if ("FULLASSEMBLY" in compact or "WHOLEASSEMBLY" in compact
+            or "FULLBASE" in compact or "WHOLEBASE" in compact):
+        return "FULL ASSEMBLY"
 
     # Combined ID+OD holders.
     if "_HOLDERS_" in fnu or ("HOLDERS" in compact and "IDHOLDER" not in compact and "ODHOLDER" not in compact):
@@ -12660,7 +12665,8 @@ var COMPONENT_MODEL_KINDS=[
   'BCP',
   'TCP',
   'ID HOLDER',
-  'OD HOLDER'
+  'OD HOLDER',
+  'FULL ASSEMBLY'
 ];
 
 function isModelCompareKind(k){
@@ -12881,7 +12887,7 @@ function renderOverlay(m){
   if(!isModelCompareKind(k)){
     stage.innerHTML =
       '<div class="note">' +
-      'STL overlay comparison is enabled for the six Match Studio components.' +
+      'STL overlay comparison is enabled for the six Match Studio components and the full assembly.' +
       '</div>';
     return;
   }
